@@ -7,27 +7,12 @@ const pwDir = process.env.PW_MODULE || (fs.existsSync('/tmp/pw/node_modules/play
 const { chromium } = require(pwDir);
 
 const URL = process.env.PREVIEW_URL || 'http://127.0.0.1:4173/';
-const OUT_DIR = path.resolve('video-output');
-fs.mkdirSync(OUT_DIR, { recursive: true });
+const FRAMES_DIR = path.resolve('video-output/frames');
+fs.mkdirSync(FRAMES_DIR, { recursive: true });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitTurn(page, timeoutMs = 15000) {
-  await page.waitForFunction(() => window.__book && !window.__book.book.busy, null, { timeout: timeoutMs });
-  await sleep(700);
-}
-
-async function orbit(page, dx, dy, steps = 24) {
-  const cx = 640;
-  const cy = 360;
-  await page.mouse.move(cx, cy);
-  await page.mouse.down();
-  for (let i = 1; i <= steps; i++) {
-    await page.mouse.move(cx + (dx * i) / steps, cy + (dy * i) / steps);
-    await sleep(25);
-  }
-  await page.mouse.up();
-}
+const FPS = 24;
+const DT = 1 / FPS;
 
 const browser = await chromium.launch({
   headless: true,
@@ -41,43 +26,75 @@ const browser = await chromium.launch({
 
 const context = await browser.newContext({
   viewport: { width: 1280, height: 720 },
-  recordVideo: { dir: OUT_DIR, size: { width: 1280, height: 720 } },
+  deviceScaleFactor: 1,
 });
 
 const page = await context.newPage();
 await page.goto(URL, { waitUntil: 'networkidle' });
-await page.waitForFunction(() => window.__book?.ready === true, null, { timeout: 30000 });
+await page.waitForFunction(() => window.__book?.ready === true, null, { timeout: 60000 });
+await sleep(800); // wait for #loading fade-out
 
-// Hold briefly on the front cover
-await sleep(1400);
+await page.evaluate(() => {
+  window.__book.hold = true;
+  window.__book.pause(true);
+});
 
-// Turn to Spread 1: Benz Patent-Motorwagen
-await page.click('#next');
-await waitTurn(page);
-await orbit(page, -140, 20, 20);
-await orbit(page, 140, -20, 20);
-await sleep(800);
-
-// Turn to Spread 2: Ford Model T
-await page.click('#next');
-await waitTurn(page);
-await sleep(1000);
-
-// Highlight a few iconic spreads via the jump selector
-for (const spreadValue of ['2', '7', '15', '22', '23']) {
-  await page.selectOption('#jump', spreadValue);
-  await waitTurn(page);
-  await sleep(900);
+let frameIndex = 0;
+async function capture(count) {
+  for (let i = 0; i < count; i++) {
+    await page.evaluate((dt) => window.__book.frame(dt, true), DT);
+    const file = path.join(FRAMES_DIR, `frame-${String(++frameIndex).padStart(4, '0')}.jpg`);
+    await page.screenshot({ path: file, type: 'jpeg', quality: 92 });
+  }
 }
 
-// Gentle final orbit on McLaren MP4/4
-await orbit(page, 130, 15, 20);
-await sleep(1000);
+async function turnTo(goal, frames = 44) {
+  await page.evaluate((v) => {
+    const s = document.getElementById('jump');
+    s.value = String(v);
+    s.dispatchEvent(new Event('change'));
+  }, goal);
+  await capture(frames);
+}
 
-const video = page.video();
+async function orbit(dx, dy, frames = 28) {
+  const cx = 640;
+  const cy = 360;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  for (let i = 1; i <= frames; i++) {
+    await page.mouse.move(cx + (dx * i) / frames, cy + (dy * i) / frames);
+    await capture(1);
+  }
+  await page.mouse.up();
+}
+
+// 1. Cover
+await capture(24);
+
+// 2. Spread 1: Benz Patent-Motorwagen + orbit
+await turnTo(0, 48);
+await orbit(-130, 18, 22);
+await orbit(130, -18, 22);
+await capture(10);
+
+// 3. Spread 2: Ford Model T
+await turnTo(1, 48);
+await capture(14);
+
+// 4. Highlight iconic spreads across eras
+await turnTo(2, 40);   // 3 · Bugatti Type 35
+await capture(10);
+await turnTo(7, 40);   // 8 · Mercedes-Benz 300 SL
+await capture(10);
+await turnTo(15, 40);  // 16 · Lamborghini Miura
+await capture(10);
+await turnTo(22, 40);  // 23 · DeLorean DMC-12
+await capture(10);
+await turnTo(23, 40);  // 24 · McLaren MP4/4
+await orbit(120, 14, 24);
+await capture(14);
+
 await context.close();
-const rawPath = await video.path();
-const destPath = path.join(OUT_DIR, 'redline-popup-book.webm');
-if (rawPath !== destPath) fs.renameSync(rawPath, destPath);
 await browser.close();
-console.log('Recorded video:', destPath);
+console.log(`Captured ${frameIndex} frames to ${FRAMES_DIR}`);
