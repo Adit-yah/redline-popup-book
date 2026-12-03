@@ -39,6 +39,7 @@ jobs:
 
       - name: Encode Twitter-ready MP4
         run: |
+          command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           ffmpeg -y -framerate 24 -i video-output/frames/frame-%04d.jpg \
             -c:v libx264 -pix_fmt yuv420p -preset medium -crf 17 -movflags +faststart \
             video-output/redline-popup-book.mp4
