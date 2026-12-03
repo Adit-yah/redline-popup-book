@@ -1,0 +1,53 @@
+name: Record Demo Video
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies and build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Playwright Chromium for recording
+        run: |
+          mkdir -p /tmp/pw
+          npm --prefix /tmp/pw install --no-save playwright
+          /tmp/pw/node_modules/.bin/playwright install chromium --with-deps
+
+      - name: Record 3D pop-up book walkthrough
+        run: |
+          npx vite preview --host 127.0.0.1 --port 4173 --strictPort &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          NODE_PATH=/tmp/pw/node_modules node .github/scripts/record-video.mjs
+
+      - name: Convert to Twitter-ready MP4
+        run: |
+          ffmpeg -y -i video-output/redline-popup-book.webm \
+            -c:v libx264 -pix_fmt yuv420p -preset medium -crf 18 -movflags +faststart \
+            video-output/redline-popup-book.mp4
+
+      - name: Upload recorded video
+        uses: actions/upload-artifact@v4
+        with:
+          name: redline-popup-book-video
+          path: |
+            video-output/redline-popup-book.mp4
+            video-output/redline-popup-book.webm
+          retention-days: 30
